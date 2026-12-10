@@ -1,0 +1,131 @@
+name: Open Sea Windows playtest
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-playtest.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: open-sea-alpha-0-1-release
+
+jobs:
+  export-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install Godot 4.7.2 and Windows export templates
+        shell: pwsh
+        run: |
+          $godotHome = Join-Path $env:RUNNER_TEMP 'open-sea-godot'
+          New-Item -ItemType Directory -Path $godotHome | Out-Null
+          $origin = 'https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable'
+          $editorZip = Join-Path $godotHome 'editor.zip'
+          $templateZip = Join-Path $godotHome 'templates.tpz'
+          function Get-VerifiedFile($url, $destination, $sha256) {
+            curl.exe --fail --silent --show-error --location --retry 3 --output $destination $url
+            if ($LASTEXITCODE -ne 0) { throw "Godot download failed: $url" }
+            if ((Get-FileHash $destination -Algorithm SHA256).Hash -ne $sha256) {
+              throw "Godot download did not match its published checksum: $url"
+            }
+          }
+          Get-VerifiedFile "$origin/Godot_v4.7.2-stable_win64.exe.zip" $editorZip '731980f9608d61333e5baf54a2ef17210acc7a538446c0cb9969f002aca1e953'
+          Get-VerifiedFile "$origin/Godot_v4.7.2-stable_export_templates.tpz" $templateZip 'f298490b8d44d934be425a5a65a51bf15f422428b229a06a6e11d9ffea248011'
+          Expand-Archive -LiteralPath $editorZip -DestinationPath $godotHome
+          $editor = Get-ChildItem -Path $godotHome -Recurse -Filter 'Godot_v4.7.2-stable_win64_console.exe' |
+            Select-Object -First 1
+          if (-not $editor) { throw 'Godot console executable is missing' }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "OPEN_SEA_GODOT=$($editor.FullName)"
+          $templateDir = Join-Path $env:APPDATA 'Godot/export_templates/4.7.2.stable'
+          New-Item -ItemType Directory -Path $templateDir -Force | Out-Null
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($templateZip)
+          try {
+            foreach ($name in 'windows_release_x86_64.exe', 'windows_debug_x86_64.exe') {
+              $entry = $zip.GetEntry("templates/$name")
+              if (-not $entry) { throw "Missing template $name" }
+              [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $templateDir $name), $true)
+            }
+          } finally {
+            $zip.Dispose()
+          }
+
+      - name: Export portable Windows x64 game
+        shell: pwsh
+        run: |
+          $project = Join-Path $env:GITHUB_WORKSPACE 'open-sea-godot-detailed-recruits'
+          $build = Join-Path $env:RUNNER_TEMP 'open-sea-alpha-0.1'
+          New-Item -ItemType Directory -Path $build | Out-Null
+          $exe = Join-Path $build 'Open Sea.exe'
+          @'
+          [preset.0]
+          name="Windows Desktop"
+          platform="Windows Desktop"
+          runnable=true
+          export_filter="all_resources"
+          export_path=""
+
+          [preset.0.options]
+          binary_format/architecture="x86_64"
+          binary_format/embed_pck=true
+          application/modify_resources=false
+          '@ | Set-Content -Encoding utf8 (Join-Path $project 'export_presets.cfg')
+          & $env:OPEN_SEA_GODOT --headless --path $project --editor --import --quit
+          if ($LASTEXITCODE -ne 0) { throw 'Godot import failed' }
+          & $env:OPEN_SEA_GODOT --headless --path $project --export-release 'Windows Desktop' $exe
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw 'Godot did not create the Windows executable'
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "OPEN_SEA_BUILD=$build"
+
+      - name: Smoke-test the exported executable
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:OPEN_SEA_BUILD 'Open Sea.exe'
+          $gameLog = Join-Path $env:OPEN_SEA_BUILD 'startup.log'
+          $process = Start-Process -FilePath $exe -WorkingDirectory $env:OPEN_SEA_BUILD `
+            -ArgumentList @('--headless', '--quit-after', '15', '--log-file', "`"$gameLog`"") -PassThru
+          if (-not $process.WaitForExit(60000)) {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            throw 'The exported game did not exit after the startup test'
+          }
+          if (Test-Path $gameLog) { Get-Content $gameLog }
+          if ($process.ExitCode -ne 0 -or -not (Test-Path $gameLog)) { throw 'The exported game failed to start' }
+          if (Select-String -Path $gameLog -Pattern '^(SCRIPT ERROR|ERROR):' -Quiet) {
+            throw 'The exported game reported a startup error'
+          }
+          $asset = Join-Path $env:RUNNER_TEMP 'Open-Sea-Alpha-0.1-Windows-x64.zip'
+          $notices = @()
+          foreach ($notice in 'LICENSE.txt', 'COPYRIGHT.txt') {
+            $destination = Join-Path $env:OPEN_SEA_BUILD "Godot-$notice"
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/godotengine/godot/4.7.2-stable/$notice" -OutFile $destination
+            $notices += $destination
+          }
+          Compress-Archive -LiteralPath (@($exe) + $notices) -DestinationPath $asset
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "OPEN_SEA_ASSET=$asset"
+
+      - name: Publish the private playtest release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = 'v0.1.0-alpha'
+          if (gh release view $tag --repo $env:GITHUB_REPOSITORY --json url 2>$null) {
+            throw "Release $tag already exists. Use a new version for the next build."
+          }
+          $notes = @'
+          Windows x64 playtest. Download the ZIP, extract it, and open **Open Sea.exe**. The build includes the game runtime and works without the Godot editor.
+
+          Please include your Windows version and any error message when reporting a bug.
+          '@
+          $notesPath = Join-Path $env:RUNNER_TEMP 'open-sea-release-notes.md'
+          $notes | Set-Content -Encoding utf8 $notesPath
+          gh release create $tag $env:OPEN_SEA_ASSET --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA `
+            --title 'Open Sea Alpha 0.1' --prerelease --notes-file $notesPath
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing the release failed' }
