@@ -2,6 +2,12 @@ extends RefCounted
 
 const METRE = 13.0
 const BOSS_IDS = ["clack", "gulp", "ink", "baron"]
+const BOSS_POSTERS = {
+	"clack":"The tide remembers the sound of his claws.",
+	"gulp":"No sailor laughs at the yellow shape on the horizon.",
+	"ink":"No chart marks the waters where his fleet disappeared.",
+	"baron":"Some say the sea is his throne. Others say it is his prison."
+}
 const CARD_NAMES = {
 	"flame":"Flamethrower", "boomerang":"Boomerang", "arms":"Small Arms",
 	"buoy":"Powder Buoy", "planks":"Spare Planks", "rate":"Fire Rate",
@@ -26,18 +32,18 @@ const CARD_TEXT = {
 	"firewheel":"Cannons launch flaming boomerangs. Each cannon can keep one in play.",
 	"screen":"The crew's aura damages nearby enemies and ignites buoys when enemies enter its reach.",
 	"rolling":"Flaming boomerangs can detonate your buoys, spreading fire into nearby enemies.",
-	"explosive":"Cannonballs burst on impact and damage nearby enemies.",
+	"explosive":"Mortar shells blast a wider area with each tier.",
 	"stun_harpoon":"Mounted harpoons pin enemies for longer.",
 	"chain":"Cannon hits briefly slow an enemy's movement.",
 	"magazine":"Burning enemies explode when sunk and spread fire.",
-	"iron":"Reduce incoming hit damage by 1 per pick.",
+	"iron":"Reduce incoming hit damage by 2 per pick.",
 	"repair":"Repair 20 hull and increase maximum hull by 5 per pick.",
 	"point_blank":"Weapons deal 15% more damage per pick within 8 m.",
 	"medallion":"Gain 20% more XP per pick from all sources.",
 	"burst":"Press Space for a burst at 5× movement speed. Duration increases by 0.5 s per tier.",
 	"pickup_range":"Collect XP orbs and power-ups from 25% farther away per pick.",
 	"sea_legs":"Slows are 10% weaker and stuns are 10% shorter per pick.",
-	"lightning":"Replaces cannonballs with lightning. Each hit can arc to two untouched enemies within 10 m. Damage halves each jump."
+	"lightning":"Replaces cannonballs with lightning. Each hit can arc to one untouched enemy within 10 m. Damage halves each jump. Doubles base cannon reload time."
 }
 const OBJECTS = ["flame", "boomerang", "arms", "buoy", "planks", "explosive", "stun_harpoon", "chain", "magazine", "burst", "lightning"]
 const STATS = ["rate", "size", "speed", "turn", "hull", "iron", "repair", "point_blank", "medallion", "pickup_range", "sea_legs"]
@@ -76,7 +82,7 @@ const CREW_SPECIALTIES = {
 	"harpoon":"Harpooner", "mortar":"Mortar Gunner", "tesla":"Coilwright", "hull":"Shipwright"
 }
 const STATIONS = {
-	"sail":{"name":"Sail","bonus":"+5% ship speed per effective crew."},
+	"sail":{"name":"Sail","bonus":"+2.5% ship speed per effective crew."},
 	"rudder":{"name":"Rudder","bonus":"+0.15 rad/s turn speed per effective crew."},
 	"cannon":{"name":"Cannon","bonus":"×0.95 reload time per effective crew."},
 	"harpoon":{"name":"Harpoon","bonus":"×0.95 reload time per effective crew."},
@@ -94,11 +100,11 @@ const CAPTAINS = {
 
 const MODULES = {
 	"cannon":{"name":"Cannon","cost":55,"description":"10 damage, 2.0 s reload, 20 m range at Mk I."},
-	"sail":{"name":"Sail","cost":40,"description":"+42 px/s at Mk I. Additional sails stack."},
+	"sail":{"name":"Sail","cost":40,"description":"+30 px/s at Mk I. Additional sails stack."},
 	"rudder":{"name":"Rudder","cost":40,"description":"+0.55 rad/s turning at Mk I."},
-	"harpoon":{"name":"Harpoon","cost":75,"description":"Pins enemies briefly in its firing lane."},
+	"harpoon":{"name":"Harpoon","cost":75,"description":"Pins enemies briefly and applies damage over time."},
 	"mortar":{"name":"Mortar","cost":105,"description":"Lobs explosive rounds into groups."},
-	"tesla":{"name":"Tesla Tower","cost":145,"description":"40 damage · 5.0 s recharge · 18 m range · 360° targeting. Upgrades shorten recharge."},
+	"tesla":{"name":"Tesla Tower","cost":145,"description":"40 damage · 6.0 s recharge · 18 m range · 360° targeting. Upgrades shorten recharge."},
 }
 const ENEMIES = {
 	"row":{"name":"Rowboat","type":"Ship","hp":20.0,"damage":8.0,"speed":80.0,"radius":16.0,"wind":0.7,"attack":"ram","text":"Raises both oars, then rams along a straight line."},
@@ -118,10 +124,10 @@ const ENEMIES = {
 	"outpost":{"name":"Defended Outpost","type":"Fort","hp":40.0,"damage":9.0,"speed":0.0,"radius":30.0,"wind":0.55,"attack":"fort","guns":2,"text":"Two cannons. The last cannon cleared pays one kill and drops a power-up."},
 	"island_fort":{"name":"Fortified Island","type":"Fort","hp":65.0,"damage":12.0,"speed":0.0,"radius":58.0,"wind":0.75,"attack":"fort","guns":3,"text":"Three shore batteries and an open approach. Clear every battery to claim its power-up."},
 	"port":{"name":"Heavy Port","type":"Fort","hp":90.0,"damage":15.0,"speed":19.0,"radius":48.0,"wind":0.85,"attack":"fort","guns":2,"text":"A slow square rock dock. Clear both guns to claim its power-up."},
-	"clack":{"name":"Captain Clack","type":"Sea Creature","hp":340.0,"damage":18.0,"speed":58.0,"radius":53.0,"wind":1.2,"attack":"boss","text":"Claw slam sends an expanding ring across the sea, with gaps to sail through."},
-	"gulp":{"name":"The Great Gulp","type":"Sea Creature","hp":525.0,"damage":15.0,"speed":66.0,"radius":55.0,"wind":1.05,"attack":"boss","text":"Inflates, then sends out a shockwave that temporarily locks the rudder."},
-	"ink":{"name":"Admiral Ink","type":"Sea Creature","hp":780.0,"damage":20.0,"speed":58.0,"radius":57.0,"wind":1.15,"attack":"boss","text":"Marks a grab zone, throws your vessel, and leaves slowing ink."},
-	"baron":{"name":"The Barnacle Baron","type":"Sea Creature","hp":1040.0,"damage":27.0,"speed":65.0,"radius":65.0,"wind":1.45,"attack":"boss","text":"A marked breach bypasses normal post-hit invincibility. Shield still blocks it."},
+	"clack":{"name":"Captain Clack","type":"Sea Creature","hp":340.0,"damage":18.0,"speed":58.0,"radius":106.0,"wind":1.2,"attack":"boss","text":"A giant crab that snips, throws and bounces."},
+	"gulp":{"name":"Moby Duck","type":"Sea Creature","hp":525.0,"damage":15.0,"speed":66.0,"radius":110.0,"wind":1.05,"attack":"boss","text":"A colossal duck that charges, swallows and spits fire."},
+	"ink":{"name":"Admiral Ink","type":"Sea Creature","hp":780.0,"damage":20.0,"speed":58.0,"radius":114.0,"wind":1.15,"attack":"boss","text":"Throws four ink balls, grabs and throws vessels, and thrashes the surrounding sea."},
+	"baron":{"name":"The Barnacle Baron","type":"Sea Creature","hp":1040.0,"damage":27.0,"speed":65.0,"radius":130.0,"wind":1.45,"attack":"boss","text":"Charges a devastating beam, breaches with three pushing waves, and dashes to pin vessels against the arena wall."},
 }
 const POOLS = [
 	["row","row","fish","fish"],
@@ -148,12 +154,12 @@ static func tier_stats(id: String, tier: int) -> String:
 		"arms": return "%s m from hull · %s damage/s · continuous" % [ARMS_RANGE[i],ARMS_DPS[i]]
 		"buoy": return "%s s per buoy · %.1f m blast · %d damage" % [BUOY_TIME[i],BUOY_RADIUS[i]/METRE,18+6*i]
 		"planks": return "Blocks 1 hit · %s s rebuild" % PLANK_TIME[i]
-		"explosive": return "%.1f m blast · %d%% splash damage" % [(39.0+9*i)/METRE,45+10*i]
+		"explosive": return "%.1f m mortar blast radius" % [(78.0+12.0*(i+1))/METRE]
 		"stun_harpoon": return "%.2f s pin on harpoon hit" % (0.95+0.35*i)
 		"chain": return "%d%% slow for %.1f s" % [24+8*i,1.5+i*0.5]
 		"magazine": return "%.1f m blast · %d damage · spreads fire" % [(42.0+10*i)/METRE,14+6*i]
 		"burst": return "5× speed for %.1f s · %.0f s cooldown after use" % [burst_duration(tier),BURST_COOLDOWN]
-		"lightning": return "%d jump stages · up to %d distinct enemies" % [i+1,(1 << (i+2))-1]
+		"lightning": return "%d jump stages · up to %d distinct enemies" % [i+1,i+2]
 	return CARD_TEXT.get(id,"")
 
 static func burst_duration(tier: int) -> float:
