@@ -160,7 +160,7 @@ func build_loadout():
 		var efficiency: float = module.get("efficiency",module.get("crew",0))
 		match String(module.type):
 			"sail":
-				speed_base += 42+10*(grade-1)
+				speed_base += 30+7*(grade-1)
 				rowers += efficiency
 			"rudder": handling += 0.55 + float(grade-1)*0.18 + 0.15*efficiency
 			"armor":
@@ -171,7 +171,7 @@ func build_loadout():
 				var mount_index: int = indices.get(side,0)
 				indices[side] = mount_index+1
 				guns.append({"id":module.id,"type":module.type,"level":grade,"side":side,"crew":efficiency,"wait":0.0,"index":mount_index})
-	speed_base *= (1.0 + rowers*0.05)*captain_modifier("speed")
+	speed_base *= (1.0 + rowers*0.025)*captain_modifier("speed")
 	handling *= captain_modifier("turn")
 	hull_base *= captain_modifier("hull")
 	build_gun_mounts()
@@ -432,7 +432,7 @@ func update_spawning(delta: float):
 		return
 	var step = floori(wave/45.0)
 	var frequency := 1.0+global_bonus("spawn")
-	spawn_in = maxf(0.30,1.24-step*0.105)/frequency
+	spawn_in = maxf(0.30,0.94-step*0.085)/frequency
 	var cap := ceili(mini(120,28+step*9)*frequency)
 	if enemies.size() >= cap:
 		return
@@ -497,6 +497,11 @@ func update_enemies(delta: float):
 		var distance: float = enemy.p.distance_to(player)
 		enemy.flash = maxf(0,enemy.flash-delta)
 		enemy.slow = maxf(0,enemy.slow-delta)
+		if float(enemy.get("harpoon_dot",0.0))>0.0:
+			var tick := minf(delta,float(enemy.harpoon_dot))
+			enemy.harpoon_dot -= tick
+			hit_enemy(enemy,float(enemy.harpoon_dps)*tick,enemy.p)
+			if enemy.hp<=0: continue
 		if enemy.burn>0:
 			enemy.burn -= delta
 			hit_enemy(enemy,5.0*delta,enemy.p)
@@ -668,7 +673,7 @@ func update_weapons(delta: float):
 				damage = 20.0 + (grade-1)*6.0
 				velocity = 295.0
 			"tesla":
-				reload_time = 5.0
+				reload_time = 6.0
 				damage = 40.0
 		if is_tesla or lightning:
 			discharge(origin,target,damage*power,rank("lightning") if lightning else 0,lightning)
@@ -678,6 +683,8 @@ func update_weapons(delta: float):
 				"r":shot_radius,"kind":gun.type,"end":weapon_range,"travel":0.0})
 			effects.append({"kind":"muzzle","p":origin+direction*4,"radius":8.0,"t":0.14,
 				"visual":"muzzle","bearing":direction,"duration":0.14})
+		if lightning:
+			reload_time *= 2.0
 		gun.wait = reload_time/(1.0+(0.08 if is_tesla else 0.06)*(grade-1))*pow(0.95,float(gun.crew)+rank("rate"))*captain_modifier("reload")
 		if rank("rate")>0:
 			add_visual("impact",origin-direction*6,12.0,0.12)
@@ -765,7 +772,7 @@ func discharge(origin: Vector2, target: Dictionary, damage: float, stages: int, 
 				enemy.slow_factor = 0.76-0.08*tier("chain")
 			if depth>=stages:
 				continue
-			for branch in range(2):
+			for branch in range(1):
 				var next := nearest_unstruck(point,visited)
 				if next.is_empty():
 					break
@@ -774,8 +781,6 @@ func discharge(origin: Vector2, target: Dictionary, damage: float, stages: int, 
 		if following.is_empty():
 			break
 		frontier=following
-	if from_cannon and rank("explosive")>0:
-		explosion(target.p,39.0+9.0*tier("explosive"),damage*(0.45+0.10*tier("explosive")),target.id,"blast")
 
 func nearest_unstruck(point: Vector2, visited: Dictionary) -> Dictionary:
 	var nearest: Dictionary = {}
@@ -798,6 +803,9 @@ func launch_firewheel(gun: Dictionary, origin: Vector2, direction: Vector2, trav
 			shot.t = 0.0
 	shots.append({"from_enemy":false,"p":origin,"v":direction*220*travel_power,"t":1.6,"damage":27.0*damage_multiplier(),
 		"r":9.0*projectile_scale(),"kind":"wheel","end":460.0,"travel":0.0,"gun":gun.id,"age":0.0,"hits":{}})
+
+func mortar_radius() -> float:
+	return 78.0+12.0*rank("explosive")
 
 func update_shots(delta: float, frozen: bool):
 	for shot in shots:
@@ -823,7 +831,7 @@ func update_shots(delta: float, frozen: bool):
 		if not sight(before,shot.p):
 			shot.t = 0.0
 			if shot.kind == "mortar":
-				explosion(shot.p,55.0,shot.damage)
+				explosion(shot.p,mortar_radius(),shot.damage)
 			continue
 		if shot.from_enemy:
 			if segment_hit(before,shot.p,player,body_radius*0.7+shot.r):
@@ -855,17 +863,17 @@ func update_shots(delta: float, frozen: bool):
 				if rank("point_blank")>0:
 					add_visual("impact",shot.p,29.0,0.19)
 			if shot.kind == "mortar":
-				explosion(shot.p,57.0,damage)
+				explosion(shot.p,mortar_radius(),damage)
 			else:
 				hit_enemy(enemy,damage,shot.p)
 				if shot.kind=="harpoon":
+					enemy.harpoon_dot = maxf(float(enemy.get("harpoon_dot",0.0)),3.0)
+					enemy.harpoon_dps = maxf(float(enemy.get("harpoon_dps",0.0)),damage*0.15)
 					var pin = 0.65 if rank("stun_harpoon")==0 else 0.95+0.35*tier("stun_harpoon")
 					enemy.pin = maxf(enemy.pin,pin)
 					if rank("stun_harpoon")>0:
 						add_visual("pin",shot.p,31.0,0.30)
 				if shot.kind=="cannon":
-					if rank("explosive")>0:
-						explosion(shot.p,39.0+9.0*tier("explosive"),damage*(0.45+0.10*tier("explosive")),enemy.id,"blast")
 					if rank("chain")>0:
 						enemy.slow = 1.5+0.5*tier("chain")
 						enemy.slow_factor = 0.76-0.08*tier("chain")
@@ -874,7 +882,7 @@ func update_shots(delta: float, frozen: bool):
 			break
 		if shot.t > 0 and finished:
 			if shot.kind == "mortar":
-				explosion(shot.p,57.0,shot.damage)
+				explosion(shot.p,mortar_radius(),shot.damage)
 			shot.t = 0.0
 
 func segment_hit(a: Vector2,b: Vector2,p: Vector2,radius: float) -> bool:
@@ -907,7 +915,7 @@ func hurt(amount: float,bypass := false,continuous := false):
 		add_visual("planks",player,67.0,0.45)
 		announce("Spare Planks blocked a hit.")
 		return
-	hull -= maxf(amount*0.25,amount-(armor+rank("iron"))*(0.06 if continuous else 1.0))
+	hull -= maxf(amount*0.25,amount-(armor+2.0*rank("iron"))*(0.06 if continuous else 1.0))
 	if not continuous:
 		invincible = 0.48
 		if rank("iron")>0:
@@ -1145,11 +1153,17 @@ func grant_xp(amount: float):
 func draft_pool() -> Dictionary:
 	var upgrades: Array = []
 	var general: Array = Catalog.STATS.duplicate()
+	if hull>=max_hull()-0.01:
+		general.erase("repair")
 	for card in Catalog.OBJECTS:
 		if consumed_cards.has(card):
 			continue
 		if rank(card)==0:
-			if card in ["flame","explosive","chain","magazine","lightning"] and not guns.any(func(g): return g.type=="cannon"):
+			if card in ["flame","chain","lightning"] and not guns.any(func(g): return g.type=="cannon"):
+				continue
+			if card=="explosive" and not guns.any(func(g): return g.type=="mortar"):
+				continue
+			if card=="magazine" and rank("flame")==0 and rng.randf()>0.15:
 				continue
 			if card=="stun_harpoon" and not guns.any(func(g): return g.type=="harpoon"):
 				continue
@@ -1420,7 +1434,7 @@ func draw_shot(shot: Dictionary):
 		paint_directed("stun_harpoon",p-direction*7,Vector2.ONE*maxf(17.0,shot.r*4.0),direction.angle()+PI*0.25)
 	else:
 		draw_line(p-direction*12,p,Color(color,0.42),2)
-		var projectile := "explosive" if not shot.from_enemy and shot.kind=="cannon" and rank("explosive")>0 else "round"
+		var projectile := "explosive" if not shot.from_enemy and shot.kind=="mortar" and rank("explosive")>0 else "round"
 		Art.paint(self,projectile,p,Vector2.ONE*shot.r*2.45,Color("#ffb59f") if shot.from_enemy else Color.WHITE)
 
 func paint_directed(sprite_id: String, p: Vector2, dimensions: Vector2, heading: float):
