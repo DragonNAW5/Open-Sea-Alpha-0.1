@@ -21,6 +21,7 @@ const PICKUP_REGIONS = {
 }
 const EQUIPMENT_REGIONS = {
 	"tesla":Rect2(260,12,360,425), "lightning":Rect2(1070,12,492,413),
+	"storm_born":Rect2(1070,12,492,413),
 	"yard_sloop":Rect2(210,449,508,421), "yard_captain":Rect2(1068,449,456,424)
 }
 const PROGRESSION_REGIONS = {

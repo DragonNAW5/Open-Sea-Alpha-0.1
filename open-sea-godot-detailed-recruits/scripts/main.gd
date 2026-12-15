@@ -1,11 +1,15 @@
 extends Node
 
 const Catalog = preload("res://scripts/catalog.gd")
+const Power = preload("res://scripts/powerups.gd")
+const BossArt = preload("res://scripts/boss_art.gd")
+const EnemyArt = preload("res://scripts/enemy_art.gd")
 const Profile = preload("res://scripts/profile.gd")
 const Voyage = preload("res://scripts/voyage.gd")
 const YardRoom = preload("res://scripts/yard_room.gd")
 const Art = preload("res://scripts/sprite_art.gd")
 const TITLE_ART = preload("res://assets/title.png")
+const LUCKY_COIN_ART = preload("res://assets/lucky_coin.png")
 const CREAM = Color("#fff0cf")
 const GOLD = Color("#ffcf75")
 const TEAL = Color("#8ce7cf")
@@ -15,8 +19,9 @@ const CARD = Color("#102d49")
 const STROKE = Color("#365b75")
 const RED = Color("#ff8a78")
 const ROMANS = ["","I","II","III","IV"]
-const MOUNTS = ["Bow","Starboard","Stern","Port"]
 const SLOTS_PER_DECK := 4
+const DEV_PASSWORD_HASH := "a68c7b472d7819d11beac74c547450bd0a2047f3f7dc46190bd817aa6f069e2f"
+const DEV_POINT_GRANT := 500
 
 var profile = Profile.new()
 var game
@@ -38,7 +43,7 @@ var vessel_label: Label
 var burst_label: Label
 var screen := ""
 var yard_tab := "Vessel"
-var yard_vessel_view := "Slots"
+var yard_vessel_view := "Mounts"
 var yard_slot_page := 0
 var yard_scroll: ScrollContainer
 var archive_tab := "Cards"
@@ -55,6 +60,7 @@ var archive_count: Label
 var sound_player: AudioStreamPlayer
 var sound_bank: Dictionary = {}
 var top_action: Button
+var dev_mode_unlocked := false
 
 func _ready():
 	palette = build_theme()
@@ -115,9 +121,15 @@ func clear_children(node: Node):
 		node.remove_child(child)
 		child.queue_free()
 
-func clear_screen(screen_id: String):
-	clear_children(ui)
-	overlay = null
+func clear_screen(screen_id: String, keep_overlay := false):
+	if keep_overlay and is_instance_valid(overlay):
+		for child in ui.get_children():
+			if child!=overlay:
+				ui.remove_child(child)
+				child.queue_free()
+	else:
+		clear_children(ui)
+		overlay = null
 	screen = screen_id
 
 func clear_overlay():
@@ -263,8 +275,8 @@ func show_title():
 	label(menu,"↑ ↓  Navigate     Enter  Select",13,MUTED)
 	focus_action.call_deferred(top_action)
 
-func base_page(screen_id: String,heading: String,subhead: String) -> VBoxContainer:
-	clear_screen(screen_id)
+func base_page(screen_id: String,heading: String,subhead: String,keep_overlay := false) -> VBoxContainer:
+	clear_screen(screen_id,keep_overlay)
 	fill(ui,DARK)
 	var zone = inset(ui,40,24,40,26)
 	var content = VBoxContainer.new()
@@ -288,18 +300,27 @@ func scroller(parent: Node) -> VBoxContainer:
 	wide(inner)
 	return inner
 
-func dialog(heading: String,subhead := "",dialog_width := 510,dialog_height := 380) -> VBoxContainer:
-	clear_overlay()
-	overlay = Control.new()
-	overlay.z_index = 10
-	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
-	stretch_content(ui,overlay)
-	fill(overlay,Color(0.025,0.067,0.13,0.82),true)
-	var center = CenterContainer.new()
-	stretch_content(overlay,center)
-	var surface = panel(center,DARK,24,20)
+func dialog(heading: String,subhead := "",dialog_width := 510,dialog_height := 380,reuse := false) -> VBoxContainer:
+	var body: VBoxContainer
+	var surface: PanelContainer
+	if reuse and is_instance_valid(overlay):
+		body = overlay.get_meta("dialog_body")
+		surface = body.get_parent() as PanelContainer
+		clear_children(body)
+		overlay.remove_meta("has_primary_focus")
+	else:
+		clear_overlay()
+		overlay = Control.new()
+		overlay.z_index = 10
+		overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+		stretch_content(ui,overlay)
+		fill(overlay,Color(0.025,0.067,0.13,0.82),true)
+		var center := CenterContainer.new()
+		stretch_content(overlay,center)
+		surface = panel(center,DARK,24,20)
+		body = column(surface,11)
+		overlay.set_meta("dialog_body",body)
 	surface.custom_minimum_size = Vector2(dialog_width,dialog_height)
-	var body = column(surface,11)
 	label(body,heading,33)
 	if not subhead.is_empty():
 		var intro = label(body,subhead,16,MUTED,true)
@@ -313,6 +334,7 @@ func open_launch():
 	var body = dialog("Start Voyage",text,510,320)
 	action(body,"Set Sail",func(): launch("Voyage"),true)
 	action(body,"Endless",func(): launch("Endless"),false,not profile.data.endless)
+	action(body,"Gauntlet · 9 bosses",func(): launch("Gauntlet"))
 	action(body,"Back",clear_overlay)
 	top_action = body.get_child(2)
 
@@ -325,7 +347,7 @@ func confirm_exit():
 	action(body,"Back",clear_overlay,true)
 
 func show_options(from_game: bool):
-	var body = dialog("Options","",510,334)
+	var body = dialog("Options","",510,376)
 	for item in [["Automatic broadside fire","auto_fire"],["Animated surface ripples","water"],["Sound effects","sound"]]:
 		var setting: String = item[1]
 		var check = CheckButton.new()
@@ -346,11 +368,65 @@ func show_options(from_game: bool):
 	slider.value_changed.connect(func(value): profile.data.settings.volume = value)
 	volume.add_child(slider)
 	wide(slider)
+	action(body,"Dev Mode · %s" % ("On" if dev_mode_unlocked else "Locked"),open_dev_mode.bind(from_game))
 	action(body,"Done",func():
 		profile.flush()
 		if from_game: pause_game()
 		else: clear_overlay()
 	,true)
+
+func open_dev_mode(from_game: bool):
+	if dev_mode_unlocked:
+		show_dev_tools(from_game)
+		return
+	var body = dialog("Dev Mode","Enter the password to unlock tools for this session.",510,310)
+	var password := labeled_ship_text(body,"Password","")
+	password.secret = true
+	var feedback := label(body,"",15,RED)
+	var unlock := func(attempt: String):
+		password.clear()
+		if attempt.sha256_text()!=DEV_PASSWORD_HASH:
+			feedback.text = "Incorrect password."
+			password.grab_focus()
+			return
+		dev_mode_unlocked = true
+		show_dev_tools(from_game)
+	password.text_submitted.connect(unlock)
+	action(body,"Unlock",func(): unlock.call(password.text),true)
+	action(body,"Back",show_options.bind(from_game))
+	focus_action.call_deferred(password)
+
+func show_dev_tools(from_game: bool,status := "",status_color := TEAL):
+	if not dev_mode_unlocked:
+		open_dev_mode(from_game)
+		return
+	var body = dialog("Dev Mode","Shipyard Points: %d  ·  Endless: %s" % [
+		int(profile.data.points),"Unlocked" if profile.data.endless else "Locked"],510,350)
+	action(body,"Add %d Shipyard Points" % DEV_POINT_GRANT,apply_dev_progress.bind(from_game,DEV_POINT_GRANT,false))
+	action(body,"Unlock Endless",apply_dev_progress.bind(from_game,0,true),false,profile.data.endless)
+	label(body,status,15,status_color)
+	var navigation := row(body)
+	wide(action(navigation,"Back",show_options.bind(from_game),true))
+	wide(action(navigation,"Lock Dev Mode",func():
+		dev_mode_unlocked = false
+		show_options(from_game)
+	))
+
+func apply_dev_progress(from_game: bool,point_grant: int,unlock_endless: bool):
+	if not dev_mode_unlocked:
+		return
+	var previous_points: int = profile.data.points
+	var previous_endless: bool = profile.data.endless
+	profile.data.points += point_grant
+	profile.data.endless = previous_endless or unlock_endless
+	if not profile.flush():
+		profile.data.points = previous_points
+		profile.data.endless = previous_endless
+		show_dev_tools(from_game,"The profile could not be saved.",RED)
+		return
+	if not from_game:
+		show_title()
+	show_dev_tools(from_game,"Progress saved.")
 
 func tone(kind: String) -> AudioStreamWAV:
 	var stream = AudioStreamWAV.new()
@@ -490,7 +566,7 @@ func update_hud():
 	for enemy in game.enemies:
 		if enemy.boss and enemy.hp>0:
 			has_boss = true
-			boss_label.text = Catalog.ENEMIES[enemy.kind].name
+			boss_label.text = ("%d/9 · " % (game.boss_count+1) if game.mode=="Gauntlet" else "")+Catalog.ENEMIES[enemy.kind].name
 			boss_bar.max_value = enemy.max
 			boss_bar.value = enemy.hp
 			break
@@ -517,7 +593,8 @@ func illustrated_icon(parent: Node, texture: Texture2D, dimensions: Vector2) -> 
 	return picture
 
 func show_draft(choices: Array):
-	var body = dialog("Choose a card","Level %d   ·   %d pick%s available" % [game.level,game.draft_count,"s" if game.draft_count!=1 else ""],900,468)
+	var show_reroll: bool = game.global_level("lucky_coin")>0
+	var body = dialog("Choose a card","Level %d   ·   %d pick%s available" % [game.level,game.draft_count,"s" if game.draft_count!=1 else ""],900,518 if show_reroll else 468)
 	var picks = row(body,10)
 	for i in range(choices.size()):
 		var id: String = choices[i]
@@ -542,13 +619,22 @@ func show_draft(choices: Array):
 			clear_overlay()
 			game.choose_card(id)
 		,true)
+	if show_reroll:
+		var footer := row(body,10)
+		illustrated_icon(footer,LUCKY_COIN_ART,Vector2(30,30))
+		var feedback := label(footer,"%d reroll%s left this voyage" % [game.lucky_rerolls,"" if game.lucky_rerolls==1 else "s"],15,GOLD)
+		wide(feedback)
+		action(footer,"Reroll Cards",func():
+			if not game.reroll_draft():
+				feedback.text = "Reroll unavailable. Your coin was kept."
+		,false,game.lucky_rerolls<=0)
 
 func show_fusion(recipes: Array):
 	var body = dialog("Fusion","Combine the listed Objects into one card for this voyage.",660,320)
 	for id in recipes:
 		var ingredients: PackedStringArray = []
 		for source in Catalog.RECIPES[id]:
-			ingredients.append(Catalog.CARD_NAMES[source])
+			ingredients.append(Catalog.CARD_NAMES[source]+" "+ROMANS[Catalog.RECIPES[id][source]])
 		var recipe = row(body,12)
 		illustrated_icon(recipe,Art.icon(id),Vector2(65,63))
 		var description = column(recipe,4)
@@ -595,7 +681,7 @@ func show_result(result: Dictionary):
 	label(breakdown,"%d base points  ×  %.3f bonus" % [result.subtotal,result.multiplier],15,MUTED)
 	label(breakdown,"+%d Shipyard Points" % result.points,29,GOLD)
 	if result.win:
-		label(body,"Endless unlocked",16,TEAL)
+		label(body,"Gauntlet conquered" if result.mode=="Gauntlet" else "Endless unlocked",16,TEAL)
 	action(body,"Visit Shipyard",func():
 		remove_game()
 		show_shipyard()
@@ -640,12 +726,12 @@ func _unhandled_key_input(event: InputEvent):
 		else: pause_game()
 		get_viewport().set_input_as_handled()
 
-func show_shipyard():
+func show_shipyard(keep_overlay := false):
 	var previous_scroll := 0
 	if screen=="yard" and is_instance_valid(yard_scroll):
 		previous_scroll=yard_scroll.scroll_vertical
 	var content = base_page("yard","Shipyard","%d Shipyard Points  ·  %d / %d slots fitted  ·  %d / %d crew aboard" % [
-		profile.data.points,profile.mounted().size(),profile.data.slots,profile.data.roster.size(),profile.crew_capacity()])
+		profile.data.points,profile.mounted().size(),profile.data.slots,profile.data.roster.size(),profile.crew_capacity()],keep_overlay)
 	yard_scroll=null
 	var tabs = row(content,8)
 	for tab in ["Vessel","Global","Recruit","Training","Captain"]:
@@ -656,7 +742,7 @@ func show_shipyard():
 		,yard_tab==tab))
 	if yard_tab=="Vessel":
 		var vessel_tabs = row(content,7)
-		for view in ["Slots","Storehouse"]:
+		for view in ["Mounts","Storehouse"]:
 			action(vessel_tabs,view,func():
 				yard_scroll=null
 				yard_vessel_view=view
@@ -681,12 +767,17 @@ func show_shipyard():
 			"Captain": show_quarters(content,stage)
 	var bottom = row(content)
 	action(bottom,"Start Voyage",open_launch,true).custom_minimum_size.x = 160
+	if keep_overlay and is_instance_valid(overlay):
+		ui.move_child(overlay,-1)
 
 func show_dockyard(content: VBoxContainer, stage, training: bool):
 	var deck_count := ceili(profile.data.slots/float(SLOTS_PER_DECK))
 	yard_slot_page = clampi(yard_slot_page,0,deck_count-1)
-	show_dock_board(stage,training,deck_count)
-	show_deck_markers(stage,training)
+	if training:
+		show_dock_board(stage,deck_count)
+		show_deck_markers(stage)
+	else:
+		show_mount_zones(stage)
 
 	var controls := row(content,8)
 	if training:
@@ -709,7 +800,7 @@ func show_dockyard(content: VBoxContainer, stage, training: bool):
 		,false,profile.data.points<expansion_cost)
 		expand.tooltip_text="+1 deck slot and space for +2 crew."
 
-func show_dock_board(stage, training: bool, deck_count: int):
+func show_dock_board(stage, deck_count: int):
 	var board := PanelContainer.new()
 	var frame := box(Color("#442a21"),Color("#9d6740"),3,9,8)
 	frame.shadow_color=Color("#15202ac4")
@@ -740,7 +831,7 @@ func show_dock_board(stage, training: bool, deck_count: int):
 	for page in range(deck_count):
 		var capacity := mini(SLOTS_PER_DECK,profile.data.slots-page*SLOTS_PER_DECK)
 		var fitted := int(installed.get(page,0))
-		var plate := action(plates,"Deck %d" % (page+1),select_deck.bind(stage,training,page))
+		var plate := action(plates,"Deck %d" % (page+1),select_deck.bind(stage,page))
 		plate.alignment=HORIZONTAL_ALIGNMENT_LEFT
 		plate.add_theme_font_size_override("font_size",14)
 		plate.custom_minimum_size.y=32
@@ -779,14 +870,14 @@ func set_brass_plate(button: Button, empty: bool):
 		button.add_theme_color_override(state,Color("#2f1c13"))
 	button.add_theme_color_override("font_disabled_color",Color("#e0c49b"))
 
-func select_deck(stage, training: bool, page: int):
+func select_deck(stage, page: int):
 	if page==yard_slot_page:
 		return
 	yard_slot_page=page
 	stage.clear_deck_markers()
-	show_deck_markers(stage,training)
+	show_deck_markers(stage)
 
-func show_deck_markers(stage, training: bool):
+func show_deck_markers(stage):
 	var first := yard_slot_page*SLOTS_PER_DECK
 	var last := mini(first+SLOTS_PER_DECK,profile.data.slots)
 	var positions := [Vector2(0.337,0.649),Vector2(0.437,0.714),Vector2(0.563,0.714),Vector2(0.663,0.649)]
@@ -794,101 +885,172 @@ func show_deck_markers(stage, training: bool):
 		var module: Dictionary = profile.module_in_slot(slot_id)
 		var fitted := not module.is_empty()
 		var nameplate: String = "%02d  %s" % [slot_id+1,Catalog.MODULES[module.type].name if fitted else "Empty"]
-		var slot_action := open_fit_slot.bind(slot_id)
-		if training and fitted:
-			slot_action=open_training.bind(module.type,module.id,module.level)
-		var marker := action(stage,nameplate,slot_action,false,training and not fitted)
+		var train := Callable()
+		if fitted:
+			train=open_training.bind(module.type,module.id,module.level)
+		var marker := action(stage,nameplate,train,false,not fitted)
 		marker.add_theme_font_size_override("font_size",13)
 		set_brass_plate(marker,not fitted)
 		marker.custom_minimum_size = Vector2(92,30)
 		var at: Vector2 = positions[slot_id-first]
 		stage.attach(marker,at,true)
 		if fitted:
-			var copy := "%s · Mk %d\nCrew · %s" % [Catalog.MODULES[module.type].name,module.level,crew_summary(module.id)]
-			if training:
-				copy += "\nTraining level %d · %d pts" % [profile.training_level(module.type),profile.training_price(module.type)]
-				stage.attach_crew(at,profile.crew_at(module.id))
+			var copy := "%s Mk %d • %s\nCrew • %s\nTraining level %d • %d pts" % [
+				Catalog.MODULES[module.type].name,module.level,module.zone,crew_summary(module.id),
+				profile.training_level(module.type),profile.training_price(module.type)]
+			stage.attach_crew(at,profile.crew_at(module.id))
 			stage.inspect_on_hover(marker,copy,Vector2(0.60,0.08))
-		else:
-			marker.tooltip_text="Choose a module for this slot"
-	if training:
-		var hull_post := action(stage,"Hull crew",open_training.bind("hull",Profile.HULL_POST,0))
-		var at := Vector2(0.5,0.799)
-		stage.attach(hull_post,at,true)
-		stage.attach_crew(at,profile.crew_at(Profile.HULL_POST))
-		stage.inspect_on_hover(hull_post,"Hull · Crew %s\nTraining level %d · %d pts" % [
-			crew_summary(Profile.HULL_POST),profile.training_level("hull"),profile.training_price("hull")],Vector2(0.60,0.08))
+	var hull_post := action(stage,"Hull crew",open_training.bind("hull",Profile.HULL_POST,0))
+	var at := Vector2(0.5,0.799)
+	stage.attach(hull_post,at,true)
+	stage.attach_crew(at,profile.crew_at(Profile.HULL_POST))
+	stage.inspect_on_hover(hull_post,"Hull • Crew %s\nTraining level %d • %d pts" % [
+		crew_summary(Profile.HULL_POST),profile.training_level("hull"),profile.training_price("hull")],Vector2(0.60,0.08))
 
-func open_fit_slot(slot_id: int):
-	var fitted: Dictionary = profile.module_in_slot(slot_id)
-	var body := dialog("Fit Deck Slot %02d" % (slot_id+1),"Select up to two reserve crew, then choose a module to fit and close this window.",856,505)
+func show_mount_zones(stage):
+	var positions := {
+		"Port":Vector2(0.51,0.52), "Starboard":Vector2(0.51,0.82),
+		"Stern":Vector2(0.30,0.68), "Bow":Vector2(0.71,0.68),
+		"Mast":Vector2(0.55,0.33), "Shipwheel":Vector2(0.34,0.47)
+	}
+	for zone in Profile.MOUNT_ZONES:
+		var fitted: int = profile.modules_in_zone(zone).size()
+		var marker := action(stage,"%s\n%d fitted" % [zone,fitted],open_module_zone.bind(zone))
+		marker.custom_minimum_size=Vector2(104,45)
+		marker.add_theme_font_size_override("font_size",14)
+		marker.tooltip_text="Manage %s modules" % zone
+		set_brass_plate(marker,fitted==0)
+		stage.attach(marker,positions[zone],true)
+
+func open_module_zone(zone: String, refresh := false, replace_id := 0, reserve_ids: Array = []):
+	var scroll_positions: Array[int] = []
+	if refresh and overlay.get_meta("module_zone","")==zone:
+		for list in overlay.get_meta("module_lists",[]):
+			scroll_positions.append(list.scroll_vertical)
+	var free: int = profile.open_deck_slots()
+	var fitted: Array = profile.modules_in_zone(zone)
+	var body := dialog(zone+" Modules","%d fitted here   •   %d of %d deck slots open across the vessel   •   %d pts" % [
+		fitted.size(),free,profile.data.slots,profile.data.points],920,535,refresh)
+	overlay.set_meta("module_zone",zone)
+	var tabs := row(body,6)
+	for location in Profile.MOUNT_ZONES:
+		var tab := action(tabs,location,open_module_zone.bind(location,true),false,location==zone)
+		wide(tab)
+		if location==zone:
+			tab.add_theme_stylebox_override("disabled",box(GOLD,Color("#ffe1a3"),1,12,7))
+			tab.add_theme_color_override("font_disabled_color",DARK)
 	var split := row(body,12)
 	tall(split)
-	var modules_panel := panel(split,CARD,11,8)
-	wide(modules_panel)
-	var modules := scroller(modules_panel)
-	label(modules,"Owned modules",19,TEAL)
-	var crew_panel := panel(split,CARD,11,8)
-	crew_panel.custom_minimum_size.x=285
-	var crew := scroller(crew_panel)
-	label(crew,"Reserve crew",19,TEAL)
-	var selected: Array = []
-	var available: Array = profile.crew_at(0)
-	if available.is_empty():
-		label(crew,"No crew in reserve.",14,MUTED,true)
-	for member in available:
-		var choice := CheckBox.new()
-		choice.text="%s  ·  %s" % [member.name,Catalog.CREW_SPECIALTIES[member.specialty]]
-		choice.tooltip_text="%s  ·  ×%.2f base efficiency" % [member.rarity,profile.crew_efficiency(member)]
-		choice.toggled.connect(func(checked):
-			if checked and selected.size()>=2:
-				choice.set_pressed_no_signal(false)
-			elif checked:
-				selected.append(member.id)
-			else:
-				selected.erase(member.id)
-		)
-		crew.add_child(choice)
-	if profile.data.inventory.is_empty():
-		label(modules,"Buy equipment in the Storehouse.",14,MUTED,true)
+	var fitted_panel := panel(split,CARD,10,8)
+	fitted_panel.custom_minimum_size.x=342
+	var fitted_body := column(fitted_panel,6)
+	label(fitted_body,"Fitted Modules",19,TEAL)
+	var installed := scroller(fitted_body)
+	if fitted.is_empty():
+		label(installed,"No modules fitted here.",15,MUTED)
+	for module in fitted:
+		var item := column(panel(installed,DARK,9,6),4)
+		label(item,module_caption(module),16)
+		var crew := label(item,"Crew  •  "+crew_summary(module.id),13,MUTED)
+		crew.text_overrun_behavior=TextServer.OVERRUN_TRIM_ELLIPSIS
+		crew.tooltip_text=crew.text
+		var controls := row(item,7)
+		var cost: int = profile.module_upgrade_price(module)
+		var upgrade := action(controls,"Upgrade • %d pts" % cost,change_module_zone.bind(
+			profile.upgrade_module.bind(module),zone,replace_id,reserve_ids),false,profile.data.points<cost)
+		upgrade.tooltip_text="Upgrade to Mk %d" % (module.level+1)
+		action(controls,"Store",change_module_zone.bind(profile.equip.bind(module,false),zone,replace_id,reserve_ids))
+
+	var available_panel := panel(split,CARD,10,8)
+	wide(available_panel)
+	var available_body := column(available_panel,6)
+	label(available_body,"Available Modules",19,TEAL)
+	var target := OptionButton.new()
+	target.add_item("Use an open deck slot" if free>0 else "Move here or choose a module to swap")
+	var replacements: Array = [{}]
+	for module in fitted:
+		target.add_item("Swap with "+module_caption(module))
+		replacements.append(module)
+		if module.id==replace_id:
+			target.select(replacements.size()-1)
+	available_body.add_child(target)
+	var available := scroller(available_body)
+	var fitting_buttons: Array[Button] = []
+	var has_available := false
 	for module in profile.data.inventory:
-		var on_deck: String = "Slot %02d" % (module.slot_id+1) if module.mounted else "Storehouse"
-		var info: Dictionary = Catalog.MODULES[module.type]
-		var fit := action(modules,"%s Mk %d   ·   %s" % [info.name,module.level,on_deck],func():
-			if profile.fit_slot(slot_id,module,selected):
-				show_shipyard()
-		,module==fitted)
-		fit.tooltip_text="%s\nCrew · %s (%d open berths)" % [info.description,crew_summary(module.id),2-profile.crew_at(module.id).size()]
-	if not fitted.is_empty():
-		label(body,"Fitted crew · %s" % crew_summary(fitted.id),14,MUTED)
-	var controls := row(body,8)
-	if not fitted.is_empty():
-		var cost: int = profile.module_upgrade_price(fitted)
-		action(controls,"Upgrade Mk %d  ·  %d pts" % [fitted.level,cost],func():
-			if profile.upgrade_module(fitted): show_shipyard()
-		,false,profile.data.points<cost)
-		if fitted.type in ["cannon","harpoon","mortar"]:
-			var orientation := OptionButton.new()
-			orientation.tooltip_text="Set weapon mount"
-			for side in MOUNTS:
-				orientation.add_item(side)
-			orientation.select(3 if fitted.side==-1 else fitted.side)
-			orientation.item_selected.connect(func(index):
-				fitted.side=-1 if index==3 else index
-				profile.flush()
-			)
-			controls.add_child(orientation)
-		action(controls,"Store Module",func():
-			if profile.equip(fitted,false): show_shipyard()
+		if module.mounted and module.zone==zone:
+			continue
+		has_available=true
+		var source: String = module.zone if module.mounted else "Storehouse"
+		var fit := action(available,"%s   •   %s" % [module_caption(module),source],func():
+			var replacing: Dictionary = replacements[target.selected]
+			change_module_zone(profile.fit_in_zone.bind(zone,module,replacing,reserve_ids.duplicate()),zone)
 		)
-	action(controls,"Close",clear_overlay)
+		fit.alignment=HORIZONTAL_ALIGNMENT_LEFT
+		fit.tooltip_text=Catalog.MODULES[module.type].description
+		if not module.mounted:
+			fitting_buttons.append(fit)
+	if not has_available:
+		label(available,"Buy spare equipment in the Storehouse.",15,MUTED,true)
+	var update_options := func(index: int):
+		for button in fitting_buttons:
+			button.disabled=index==0 and free==0
+	target.item_selected.connect(update_options)
+	update_options.call(target.selected)
+
+	var crew_options: Array = [{}]
+	crew_options.append_array(profile.crew_at(0))
+	if crew_options.size()>1:
+		var reserve := OptionButton.new()
+		reserve.tooltip_text="Select up to two crew for the next fitting. Select a name again to remove it."
+		reserve.add_item("Assign reserve crew on fitting")
+		for member in crew_options.slice(1):
+			reserve.add_item(member.name)
+		reserve.item_selected.connect(func(index: int):
+			if index==0:
+				reserve_ids.clear()
+			else:
+				var member: Dictionary = crew_options[index]
+				if member.id in reserve_ids:
+					reserve_ids.erase(member.id)
+				elif reserve_ids.size()<2:
+					reserve_ids.append(member.id)
+			reserve.select(0)
+			update_reserve_selection(reserve,crew_options,reserve_ids)
+		)
+		available_body.add_child(reserve)
+		update_reserve_selection(reserve,crew_options,reserve_ids)
+	var footer := row(body)
+	var spacer := Control.new()
+	footer.add_child(spacer)
+	wide(spacer)
+	action(footer,"Close",clear_overlay)
+	var lists := [installed.get_parent(),available.get_parent()]
+	overlay.set_meta("module_lists",lists)
+	for index in range(scroll_positions.size()):
+		lists[index].set_deferred("scroll_vertical",scroll_positions[index])
+
+func update_reserve_selection(reserve: OptionButton, crew_options: Array, reserve_ids: Array):
+	for index in range(1,crew_options.size()):
+		var member: Dictionary = crew_options[index]
+		reserve.set_item_text(index,member.name+(" (selected)" if member.id in reserve_ids else ""))
+	reserve.set_item_text(0,"Reserve crew selected: %d / 2" % reserve_ids.size())
+
+func module_caption(module: Dictionary) -> String:
+	return "%s Mk %d  #%d" % [Catalog.MODULES[module.type].name,module.level,module.id]
+
+func change_module_zone(change: Callable, zone: String, replace_id := 0, reserve_ids: Array = []):
+	if change.call():
+		show_shipyard(true)
+		open_module_zone(zone,true,replace_id,reserve_ids)
 
 func show_merchant(stage):
-	var anchors := [Vector2(0.135,0.76),Vector2(0.324,0.76),Vector2(0.669,0.76),Vector2(0.859,0.76)]
-	var icons := ["turn","medallion","xp_cache","pickup_range"]
-	var titles := ["Enemy Spawn","Score","XP Gain","Power-ups"]
+	var anchors := [Vector2(0.11,0.76),Vector2(0.305,0.76),Vector2(0.50,0.76),Vector2(0.695,0.76),Vector2(0.89,0.76)]
+	var icons := ["turn","medallion","xp_cache","pickup_range","lucky_coin"]
+	var titles := ["Enemy Spawn","Score","XP Gain","Power-ups","Lucky Coin"]
 	for index in range(Catalog.GLOBAL_UPGRADES.size()):
 		var upgrade: String = Catalog.GLOBAL_UPGRADES.keys()[index]
+		var coin := upgrade=="lucky_coin"
 		var info: Dictionary = Catalog.GLOBAL_UPGRADES[upgrade]
 		var marker := action(stage,"",open_global_upgrade.bind(upgrade))
 		marker.custom_minimum_size=Vector2(121,84)
@@ -896,22 +1058,28 @@ func show_merchant(stage):
 		var inset_content := column(marker,1)
 		inset_content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		inset_content.mouse_filter=Control.MOUSE_FILTER_IGNORE
-		var icon := illustrated_icon(inset_content,Art.icon(icons[index]),Vector2(44,46))
+		var icon := illustrated_icon(inset_content,LUCKY_COIN_ART if coin else Art.icon(icons[index]),Vector2(44,46))
 		icon.size_flags_horizontal=Control.SIZE_SHRINK_CENTER
-		var nameplate := label(inset_content,"%s\nLv %d  ·  %d pts" % [titles[index],profile.global_level(upgrade),profile.global_price(upgrade)],13,CREAM)
+		var status := "%d owned" % profile.global_level(upgrade) if coin else "Lv %d" % profile.global_level(upgrade)
+		var nameplate := label(inset_content,"%s\n%s  ·  %d pts" % [titles[index],status,profile.global_price(upgrade)],13,CREAM)
 		nameplate.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 		nameplate.mouse_filter=Control.MOUSE_FILTER_IGNORE
 		stage.attach(marker,anchors[index])
 		stage.inspect_on_hover(marker,info.text,Vector2(0.60,0.31))
 
-func open_global_upgrade(upgrade: String):
+func open_global_upgrade(upgrade: String, refresh := false):
 	var info: Dictionary = Catalog.GLOBAL_UPGRADES[upgrade]
 	var cost: int = profile.global_price(upgrade)
 	var rank_value: int = profile.global_level(upgrade)
-	var body := dialog(info.name,info.text,510,265)
-	label(body,"Current level %d  ·  %d pts to upgrade" % [rank_value,cost],17,TEAL)
-	action(body,"Buy Upgrade",func():
-		if profile.buy_global(upgrade): show_shipyard()
+	var coin := upgrade=="lucky_coin"
+	var body := dialog(info.name,info.text,510,300 if coin else 265,refresh)
+	label(body,"%d owned  ·  %d pts per coin" % [rank_value,cost] if coin else "Current level %d  ·  %d pts to upgrade" % [rank_value,cost],17,TEAL)
+	if coin:
+		label(body,"Charges refresh when you start a new voyage.",15,MUTED,true)
+	action(body,"Buy Lucky Coin" if coin else "Buy Upgrade",func():
+		if profile.buy_global(upgrade):
+			show_shipyard(true)
+			open_global_upgrade(upgrade,true)
 	,true,profile.data.points<cost)
 	action(body,"Leave",clear_overlay)
 
@@ -958,13 +1126,16 @@ func open_hire_offer(offer: Dictionary, portrait := -1):
 	label(info,"A matching specialty gives 25% more efficiency at its station.",15,MUTED,true)
 	var full: bool = profile.data.roster.size()>=profile.crew_capacity()
 	action(body,"Roster Full" if full else "Hire  ·  %d pts" % offer.cost,func():
-		if profile.hire_from_tavern(offer.id): show_shipyard()
+		if profile.hire_from_tavern(offer.id):
+			show_shipyard(true)
+			var confirmation := dialog("Crew Hired",offer.name+" joined the reserve crew.",570,210,true)
+			action(confirmation,"Close",clear_overlay)
 	,true,full or profile.data.points<offer.cost)
 	action(body,"Leave",clear_overlay)
 
-func open_roster():
+func open_roster(refresh := false):
 	var body := dialog("Crew Roster","%d / %d berths filled  ·  %d stationed" % [
-		profile.data.roster.size(),profile.crew_capacity(),profile.assigned()],865,490)
+		profile.data.roster.size(),profile.crew_capacity(),profile.assigned()],865,490,refresh)
 	var crew := scroller(body)
 	if profile.data.roster.is_empty():
 		label(crew,"Meet new crew in the tavern.",16,MUTED,true)
@@ -972,17 +1143,19 @@ func open_roster():
 		crew_row(crew,member)
 	action(body,"Close",clear_overlay)
 
-func open_training(station: String, post: int, grade: int):
+func open_training(station: String, post: int, grade: int, refresh := false):
 	var crew: Array = profile.crew_at(post)
 	var info: Dictionary = Catalog.STATIONS[station]
 	var cost: int = profile.training_price(station)
 	var heading: String = info.name if grade==0 else "%s Mk %d" % [info.name,grade]
-	var body := dialog(heading,"%s\nTraining improves all crew assigned to this station type." % info.bonus,530,296)
+	var body := dialog(heading,"%s\nTraining improves all crew assigned to this station type." % info.bonus,530,296,refresh)
 	label(body,"Training level %d  ·  %s" % [profile.training_level(station),crew_summary(post)],16,TEAL,true)
 	if crew.is_empty():
 		label(body,"Assign crew to gain the station bonus.",14,MUTED,true)
 	action(body,"Train Crew  ·  %d pts" % cost,func():
-		if profile.train_station(station): show_shipyard()
+		if profile.train_station(station):
+			show_shipyard(true)
+			open_training(station,post,grade,true)
 	,true,profile.data.points<cost)
 	action(body,"Close",clear_overlay)
 
@@ -1011,20 +1184,21 @@ func show_quarters(content: VBoxContainer, stage):
 		jacket.add_theme_stylebox_override("hover",box(Color(1,0.86,0.55,0.15),GOLD,2,0,0))
 		stage.attach(jacket,Vector2(0.716+index*0.052,0.259))
 		stage.inspect_on_hover(jacket,"%s\n%s" % [outfit.name,outfit.text],Vector2(0.60,0.39))
-	var outfit: Dictionary = Catalog.CAPTAINS[identity.type]
-	label(content,"%s  ·  %s" % [outfit.name,outfit.text],15,TEAL,true)
+	var selected_outfit: Dictionary = Catalog.CAPTAINS[identity.type]
+	label(content,"%s  ·  %s" % [selected_outfit.name,selected_outfit.text],15,TEAL,true)
 
-func open_nameplate(is_vessel: bool):
+func open_nameplate(is_vessel: bool, saved := false):
 	var identity: Dictionary = profile.data.captain
 	var heading := "Vessel Name" if is_vessel else "Captain Name"
-	var body := dialog(heading,"",470,220)
+	var body := dialog(heading,"Name saved." if saved else "",470,220,saved)
 	var field := labeled_ship_text(body,heading,identity.vessel if is_vessel else identity.name)
 	var save := func():
 		profile.save_captain(identity.name if is_vessel else field.text,field.text if is_vessel else identity.vessel,identity.type)
-		show_shipyard()
+		show_shipyard(true)
+		open_nameplate(is_vessel,true)
 	field.text_submitted.connect(func(_value): save.call())
 	action(body,"Save Name",save,true)
-	action(body,"Cancel",clear_overlay)
+	action(body,"Close",clear_overlay)
 	focus_action.call_deferred(field)
 
 func show_storehouse(body: VBoxContainer):
@@ -1062,36 +1236,19 @@ func crew_summary(post: int) -> String:
 		members.append(member.name)
 	return "Unassigned" if members.is_empty() else ", ".join(members)
 
-func module_row(parent: Node, module: Dictionary, slot := 0):
-	var cell = column(panel(parent,CARD,11,7),5)
-	var top = row(cell,6)
-	var title := ""
-	if slot>0: title = "Slot %02d  ·  " % slot
-	title += "%s  ·  Mk %d" % [Catalog.MODULES[module.type].name,module.level]
-	wide(label(top,title,17,CREAM))
+func module_row(parent: Node, module: Dictionary):
+	var cell := column(panel(parent,CARD,11,7),5)
+	label(cell,module_caption(module),17)
+	label(cell,Catalog.MODULES[module.type].description,13,MUTED,true)
+	var controls := row(cell,6)
 	var cost: int = profile.module_upgrade_price(module)
-	action(top,"Upgrade  ·  %d pts" % cost,func():
+	action(controls,"Upgrade • %d pts" % cost,func():
 		if profile.upgrade_module(module): show_shipyard()
 	,false,profile.data.points<cost)
-	action(top,"Store" if module.mounted else "Mount",func():
-		if profile.equip(module,not module.mounted): show_shipyard()
-	,false,not module.mounted and profile.mounted().size()>=profile.data.slots)
-	if not module.mounted:
-		label(cell,Catalog.MODULES[module.type].description,13,MUTED,true)
-		return
-	var settings = row(cell,8)
-	if module.type in ["cannon","harpoon","mortar"]:
-		var orientation = OptionButton.new()
-		for side in MOUNTS:
-			orientation.add_item(side)
-		orientation.select(3 if module.side==-1 else module.side)
-		orientation.item_selected.connect(func(index):
-			module.side = -1 if index==3 else index
-			profile.flush()
-		)
-		settings.add_child(orientation)
-	var score: float = profile.station_efficiency(module.id,module.type)
-	wide(label(settings,"Crew  ·  %s  ·  %.2f effective" % [crew_summary(module.id),score],14,MUTED,true))
+	action(controls,"Fit on Vessel",open_module_zone.bind(module.zone))
+	var spacer := Control.new()
+	controls.add_child(spacer)
+	wide(spacer)
 
 func crew_row(body: VBoxContainer, member: Dictionary):
 	var tile = column(panel(body,CARD,12,8),4)
@@ -1101,16 +1258,18 @@ func crew_row(body: VBoxContainer, member: Dictionary):
 	wide(profile_line)
 	var cost: int = profile.crew_upgrade_cost(member)
 	action(head,"Upgrade  ·  %d pts" % cost,func():
-		if profile.upgrade_crew(member): open_roster()
+		if profile.upgrade_crew(member):
+			show_shipyard(true)
+			open_roster(true)
 	,false,profile.data.points<cost)
 	action(head,"Dismiss",func():
-		var confirm = dialog("Dismiss "+member.name+"?","This frees a berth and any assigned post.",485,246)
+		var confirm = dialog("Dismiss "+member.name+"?","This frees a berth and any assigned post.",485,246,true)
 		action(confirm,"Dismiss",func():
 			profile.fire_crew(member)
-			show_shipyard()
-			open_roster()
+			show_shipyard(true)
+			open_roster(true)
 		,true)
-		action(confirm,"Cancel",open_roster)
+		action(confirm,"Cancel",open_roster.bind(true))
 	)
 	var assignment = row(tile,9)
 	label(assignment,"Post",14,MUTED)
@@ -1126,7 +1285,9 @@ func crew_row(body: VBoxContainer, member: Dictionary):
 			stations.set_item_disabled(index,true)
 	stations.select(maxi(0,post_ids.find(member.post)))
 	stations.item_selected.connect(func(index):
-		if profile.set_crew_post(member,post_ids[index]): open_roster()
+		if profile.set_crew_post(member,post_ids[index]):
+			show_shipyard(true)
+			open_roster(true)
 	)
 	assignment.add_child(stations)
 	var station: String = profile.post_type(member.post)
@@ -1159,6 +1320,7 @@ func show_archive():
 	var top = row(content,9)
 	action(top,"Cards",func(): archive_switch("Cards"),archive_tab=="Cards")
 	action(top,"Enemies",func(): archive_switch("Enemies"),archive_tab=="Enemies")
+	action(top,"Power-ups",func(): archive_switch("Power-ups"),archive_tab=="Power-ups")
 	var search = LineEdit.new()
 	search.placeholder_text = "Find an unlocked entry"
 	search.text = archive_search
@@ -1189,14 +1351,14 @@ func show_archive():
 			archive_sort=value
 			render_archive()
 		)
-	else:
+	elif archive_tab=="Enemies":
 		label(filters,"Class",13,MUTED)
 		filter_box(filters,["All","Regular","Elite","Boss"],archive_class,func(value):
 			archive_class=value
 			render_archive()
 		)
 		label(filters,"Enemy type",13,MUTED)
-		filter_box(filters,["All","Ship","Sea Creature","Hazard","Fort"],archive_type,func(value):
+		filter_box(filters,["All","Ship","Sea Creature","Hazard","Fort","Undead","Undead Vessel","Abomination","Eldritch"],archive_type,func(value):
 			archive_type=value
 			render_archive()
 		)
@@ -1225,6 +1387,8 @@ func archive_entries() -> Array:
 	var query = archive_search.to_lower().strip_edges()
 	if archive_tab=="Cards":
 		for id in profile.data.card_log:
+			if not Catalog.CARD_NAMES.has(id):
+				continue
 			var record: Dictionary = profile.data.card_log[id]
 			var kind = "Object" if id in Catalog.OBJECTS else ("Stat" if id in Catalog.STATS else "Fusion")
 			var title: String = Catalog.CARD_NAMES.get(id,id)
@@ -1235,6 +1399,13 @@ func archive_entries() -> Array:
 			if archive_sort=="Best voyage level" and a.level!=b.level: return a.level>b.level
 			return a.name.naturalnocasecmp_to(b.name)<0
 		)
+	elif archive_tab=="Power-ups":
+		for id in profile.data.powerup_log:
+			if not Power.INFO.has(id): continue
+			var title: String = Power.INFO[id][0]
+			if query.is_empty() or title.to_lower().contains(query):
+				entries.append({"id":id,"name":title})
+		entries.sort_custom(func(a,b):return a.name.naturalnocasecmp_to(b.name)<0)
 	else:
 		for id in profile.data.seen:
 			var elite: bool = String(id).ends_with("_elite")
@@ -1309,19 +1480,26 @@ func show_entry(entry: Dictionary):
 				names.append(Catalog.CARD_NAMES[id])
 			label(archive_detail,"Recipe   "+" + ".join(names),16,GOLD,true)
 		label(archive_detail,"Best voyage with this card   Level %d" % entry.level,15,MUTED,true)
+	elif archive_tab=="Power-ups":
+		var info: Array = Power.INFO[entry.id]
+		label(archive_detail,"TREASURE CHEST  •  POWER-UP",14,GOLD)
+		label(archive_detail,info[0],32,CREAM,true)
+		label(archive_detail,info[1],19,MUTED,true)
 	else:
 		var info: Dictionary = Catalog.ENEMIES[entry.key]
 		var hero = row(archive_detail,16)
-		var portrait := AtlasTexture.new()
-		portrait.atlas = Art.ENEMY_ATLAS
-		portrait.region = Art.enemy_region(entry.key,Vector2(1,1),false)
-		portrait.filter_clip = true
-		illustrated_icon(panel(hero,DARK,5,5),portrait,Vector2(116,110))
+		if entry.class=="Boss":
+			illustrated_icon(panel(hero,DARK,5,5),BossArt.texture(entry.key),Vector2(116,110))
+		else:
+			illustrated_icon(panel(hero,DARK,5,5),EnemyArt.portrait(entry.key,entry.elite),Vector2(116,110))
 		var summary = column(hero,5)
 		wide(summary)
 		label(summary,entry.class.to_upper()+"  /  "+entry.type.to_upper(),13,TEAL)
 		label(summary,entry.name,32,CREAM,true)
-		label(summary,info.text,17,MUTED,true)
+		if entry.class=="Boss":
+			label(summary,"WANTED  •  "+Catalog.BOSS_POSTERS[entry.key],17,GOLD,true)
+		else:
+			label(summary,info.text,17,MUTED,true)
 		var health = int(info.hp)*(2 if entry.elite else 1)
 		var damage = int(info.damage)*(3 if entry.elite else 1)
 		var stats = column(panel(archive_detail,DARK,12,10),5)
@@ -1335,8 +1513,7 @@ func show_entry(entry: Dictionary):
 		if entry.elite:
 			label(stats,"2× health · 3× damage · 10 Shipyard Points",15,TEAL,true)
 		elif entry.class=="Boss":
-			var mark = (Catalog.BOSS_IDS.find(entry.key)+1)*90
-			label(stats,"Wave mark   %d:%02d" % [floori(mark/60.0),mark%60],15,GOLD)
+			label(stats,"Voyage: "+("1:30" if entry.key=="clack" else ("6:00" if entry.key=="baron" else "3:00 or 4:30")),15,GOLD)
 			label(stats,"100 XP  ·  100 points  ·  ×1.25 payout  ·  50% Fusion chance with a Tier IV Object",15,TEAL,true)
 		else:
 			label(stats,"1 Shipyard Point  ·  XP follows the wave clock",14,TEAL,true)
