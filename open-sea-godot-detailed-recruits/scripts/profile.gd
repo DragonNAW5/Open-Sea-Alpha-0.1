@@ -6,6 +6,8 @@ const BACKUP = "user://open_sea_v1.backup"
 const TEMP = "user://open_sea_v1.tmp"
 const CREW_NAMES = ["Mara","Finn","Lark","Inez","Orin","Nell","Bex","Tamsin","Pike","Juno","Vale","Avery"]
 const HULL_POST = -1
+const MOUNT_ZONES = ["Bow","Starboard","Stern","Port","Mast","Shipwheel"]
+const SIDE_BY_ZONE = {"Bow":0,"Starboard":1,"Stern":2,"Port":-1}
 const TAVERN_SEATS = 3
 const TAVERN_NAMES = ["Ash","Bea","Cora","Dax","Eli","Faye","Gale","Hale","Ida","Kit","Lux","Milo","Nova","Reed","Sol","Wren"]
 var data: Dictionary
@@ -24,7 +26,7 @@ func _init():
 			{"id":3,"type":"cannon","level":1,"mounted":true,"crew":0,"side":1}
 		],
 		"settings":{"auto_fire":true,"water":true,"sound":true,"volume":0.55},
-		"seen":{}, "card_log":{}, "best_level":0, "best_time":0.0, "resume":{}
+		"seen":{}, "powerup_log":{}, "card_log":{}, "best_level":0, "best_time":0.0, "resume":{}
 	}
 	var had_roster := false
 	for path in [SAVE,BACKUP]:
@@ -38,6 +40,8 @@ func _init():
 			break
 	migrate_shipyard(had_roster)
 	migrate_deck_slots()
+	for module in data.inventory:
+		module.zone = module_zone(module)
 	tavern_rng.randomize()
 	if data.tavern_offers.size()!=TAVERN_SEATS:
 		refresh_tavern()
@@ -244,14 +248,21 @@ func global_level(upgrade: String) -> int:
 	return int(data.global_levels.get(upgrade,0))
 
 func global_price(upgrade: String) -> int:
-	return int(Catalog.GLOBAL_UPGRADES[upgrade].cost)+40*global_level(upgrade)
+	return int(Catalog.GLOBAL_UPGRADES[upgrade].cost)+(0 if upgrade=="lucky_coin" else 40*global_level(upgrade))
 
 func buy_global(upgrade: String) -> bool:
-	if not Catalog.GLOBAL_UPGRADES.has(upgrade) or not spend(global_price(upgrade)):
+	if not Catalog.GLOBAL_UPGRADES.has(upgrade):
 		return false
-	data.global_levels[upgrade]=global_level(upgrade)+1
-	flush()
-	return true
+	var price := global_price(upgrade)
+	if not spend(price):
+		return false
+	var rank := global_level(upgrade)
+	data.global_levels[upgrade] = rank+1
+	if flush():
+		return true
+	data.global_levels[upgrade] = rank
+	data.points += price
+	return false
 
 func hull_reinforce_price() -> int:
 	return 55+33*int(data.hull_level)
@@ -272,6 +283,45 @@ func expand_deck() -> bool:
 	data.slots+=1
 	flush()
 	return true
+
+static func zone_from_side(side: int) -> String:
+	for zone in SIDE_BY_ZONE:
+		if SIDE_BY_ZONE[zone]==side:
+			return zone
+	return "Bow"
+
+static func module_zone(module: Dictionary) -> String:
+	var zone: String = module.get("zone","")
+	if zone in MOUNT_ZONES:
+		return zone
+	match module.type:
+		"sail": return "Mast"
+		"rudder": return "Shipwheel"
+	return zone_from_side(module.get("side",0))
+
+func modules_in_zone(zone: String) -> Array:
+	return mounted().filter(func(module): return module.zone==zone)
+
+func open_deck_slots() -> int:
+	return maxi(0,int(data.slots)-mounted().size())
+
+func fit_in_zone(zone: String, module: Dictionary, replacement: Dictionary, crew_ids: Array) -> bool:
+	if zone not in MOUNT_ZONES or not data.inventory.has(module):
+		return false
+	if not replacement.is_empty():
+		if not data.inventory.has(replacement) or not replacement.mounted or replacement.zone!=zone or replacement.id==module.id:
+			return false
+		return fit_slot(replacement.slot_id,module,crew_ids,zone)
+	if module.mounted:
+		return fit_slot(module.slot_id,module,crew_ids,zone)
+	for slot_id in range(data.slots):
+		if module_in_slot(slot_id).is_empty():
+			return fit_slot(slot_id,module,crew_ids,zone)
+	return false
+
+func set_module_zone(module: Dictionary, zone: String):
+	module.zone=zone
+	module.side=SIDE_BY_ZONE.get(zone,module.get("side",0))
 
 func equip(module: Dictionary, mounted_now: bool) -> bool:
 	if not data.inventory.has(module):
@@ -299,17 +349,21 @@ func stow_module(module: Dictionary):
 	for member in crew_at(module.id):
 		member.post=0
 
-func fit_slot(slot_id: int, module: Dictionary, crew_ids: Array = []) -> bool:
+func fit_slot(slot_id: int, module: Dictionary, crew_ids: Array = [], zone := "") -> bool:
 	if slot_id<0 or slot_id>=data.slots or not data.inventory.has(module):
 		return false
 	var previous := module_in_slot(slot_id)
 	if not previous.is_empty() and previous.id!=module.id:
 		if module.mounted:
 			previous.slot_id=module.slot_id
+			if not zone.is_empty():
+				set_module_zone(previous,module.zone)
 		else:
 			stow_module(previous)
 	module.mounted=true
 	module.slot_id=slot_id
+	if not zone.is_empty():
+		set_module_zone(module,zone)
 	var berths := 2-crew_at(module.id).size()
 	for member in data.roster:
 		if berths<=0:
@@ -362,7 +416,9 @@ func buy_module(kind: String) -> bool:
 	var side := 0
 	if kind in ["cannon","harpoon","mortar"]:
 		side = 0 if kind == "harpoon" else 1
-	data.inventory.append({"id":data.next_id,"type":kind,"level":1,"mounted":false,"side":side,"slot_id":-1})
+	var module := {"id":data.next_id,"type":kind,"level":1,"mounted":false,"side":side,"slot_id":-1}
+	module.zone=module_zone(module)
+	data.inventory.append(module)
 	data.next_id += 1
 	flush()
 	return true
